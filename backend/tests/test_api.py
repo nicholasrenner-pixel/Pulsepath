@@ -121,3 +121,20 @@ def test_demo_profile(client):
     assert t["events"] and t["recommendations"] and t["streak"] >= 5
     assert len(client.get("/api/progress").json()["weights"]) == 15
     assert client.get("/api/community/events", params={"joined": True}).json()["events"] == []
+
+
+def test_calendar_week_and_ics_export(client):
+    client.put("/api/profile", json=SURVEY)
+    start = date.today()
+    client.post("/api/schedule", json={"title": "Dentist; checkup, yearly", "start": "10:00", "end": "11:00", "date": start.isoformat()})
+    days = client.get("/api/calendar", params={"start": start.isoformat(), "days": 7}).json()["days"]
+    assert [d["date"] for d in days] == [(start + timedelta(days=i)).isoformat() for i in range(7)]
+    assert any(e["title"].startswith("Dentist") for e in days[0]["events"])
+    assert any(d["recommendations"] for d in days)  # planned workouts are placed on the calendar
+    r = client.get("/api/calendar.ics", params={"days": 7})
+    assert r.headers["content-type"].startswith("text/calendar") and "attachment" in r.headers["content-disposition"]
+    body = r.text
+    assert body.startswith("BEGIN:VCALENDAR\r\n") and body.endswith("END:VCALENDAR\r\n")
+    assert f"DTSTART:{start.strftime('%Y%m%d')}T100000" in body and "SUMMARY:Dentist\; checkup\, yearly" in body
+    assert body.count("BEGIN:VEVENT") == body.count("END:VEVENT") > 1
+    assert client.get("/api/calendar", params={"days": 99}).status_code == 422

@@ -2,12 +2,12 @@
 import json
 import random
 from contextlib import asynccontextmanager
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 
 import httpx
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -360,6 +360,44 @@ def today(d: date | None = Query(None, alias="date")):
             **day, "habits": habits, "streak": st, "targets": {k: plan[k] for k in ("calories", "protein_g", "water_oz", "steps_goal")},
             "weather": {"current": wx["current"] if wx and d == date.today() else None, "day": daily,
                         "location": s.get("location_label") or s["location"], "error": err}}
+
+
+def calendar_days(start: date, days: int) -> list[dict]:
+    """Each day's commitments, joined events and the timed workouts PulsePath planned around them."""
+    out = []
+    for i in range(days):
+        t = today(start + timedelta(days=i))
+        out.append({"date": t["date"], "weekday": t["weekday"], "events": t["events"], "session": t["session"],
+                     "recommendations": t["recommendations"], "weather": t["weather"]["day"]})
+    return out
+
+
+@app.get("/api/calendar")
+def calendar(start: date | None = None, days: int = Query(7, ge=1, le=42)):
+    return {"days": calendar_days(start or date.today(), days)}
+
+
+def _ics_text(v: str) -> str:
+    return v.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
+
+
+@app.get("/api/calendar.ics")
+def calendar_ics(days: int = Query(28, ge=1, le=90)):
+    """iCalendar file of the next N days (floating local times), for import into Google/Apple/Outlook."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//PulsePath//Schedule//EN", "CALSCALE:GREGORIAN",
+             "X-WR-CALNAME:PulsePath"]
+    for d in calendar_days(date.today(), days):
+        ymd = d["date"].replace("-", "")
+        items = [(f"ev{e['id']}", e["title"], e["start"], e["end"], e["kind"]) for e in d["events"]]
+        items += [(f"wk{r['slot']}", r["title"], r["start"], r["end"], f"{r['mode']} workout") for r in d["recommendations"]]
+        for uid, title, start, end, kind in items:
+            lines += ["BEGIN:VEVENT", f"UID:{ymd}-{uid}@pulsepath", f"DTSTAMP:{stamp}",
+                      f"DTSTART:{ymd}T{start.replace(':', '')}00", f"DTEND:{ymd}T{end.replace(':', '')}00",
+                      f"SUMMARY:{_ics_text(title)}", f"CATEGORIES:{_ics_text(kind)}", "END:VEVENT"]
+    lines.append("END:VCALENDAR")
+    return Response("\r\n".join(lines) + "\r\n", media_type="text/calendar",
+                    headers={"Content-Disposition": 'attachment; filename="pulsepath.ics"'})
 
 
 @app.put("/api/today/override")

@@ -1,8 +1,9 @@
-import { Activity, CalendarCheck, LineChart, MapPin, Salad, UserRound, Users } from 'lucide-react'
+import { Activity, CalendarCheck, CalendarDays, LineChart, MapPin, Salad, UserRound, Users } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api, type Profile } from '@/api'
 import { ErrorBox, Spinner } from '@/components/common'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import CalendarPage from '@/pages/Calendar'
 import Community from '@/pages/Community'
 import Nutrition from '@/pages/Nutrition'
 import ProgressPage from '@/pages/Progress'
@@ -11,6 +12,7 @@ import TodayPage from '@/pages/Today'
 
 const TABS = [
   { id: 'today', label: "Today's Plan", short: 'Today', icon: CalendarCheck },
+  { id: 'calendar', label: 'Calendar', short: 'Calendar', icon: CalendarDays },
   { id: 'nutrition', label: 'Weight Loss & Nutrition', short: 'Nutrition', icon: Salad },
   { id: 'community', label: 'Community Events', short: 'Community', icon: Users },
   { id: 'progress', label: 'Progress Log', short: 'Progress', icon: LineChart },
@@ -55,7 +57,7 @@ export default function App() {
           </div>
         </div>
         <nav aria-label="Main" className="mx-auto max-w-6xl px-1 md:px-6">
-          <TabsList variant="line" className="grid h-14 w-full grid-cols-5 sm:flex sm:h-11 sm:w-max">
+          <TabsList variant="line" className="grid h-14 w-full grid-cols-6 sm:flex sm:h-11 sm:w-max">
             {TABS.map(t => (
               <TabsTrigger key={t.id} value={t.id} className="h-full flex-col gap-0.5 px-1 text-[11px] sm:flex-row sm:gap-1.5 sm:px-3 sm:text-sm">
                 <t.icon /><span className="hidden lg:inline">{t.label}</span><span className="lg:hidden">{t.short}</span>
@@ -67,6 +69,7 @@ export default function App() {
 
       <main className="mx-auto w-full max-w-6xl p-4 md:p-8">
         <TabsContent value="today"><TodayPage profile={profile} /></TabsContent>
+        <TabsContent value="calendar"><CalendarPage /></TabsContent>
         <TabsContent value="nutrition"><Nutrition profile={profile} /></TabsContent>
         <TabsContent value="community"><Community profile={profile} /></TabsContent>
         <TabsContent value="progress"><ProgressPage /></TabsContent>
