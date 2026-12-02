@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import community, db, events, weather
-from .plan import compute_plan
+from .plan import GOAL_LABEL, compute_plan, strength_exercises
 from .schedule import build_day, find_open_windows, to_hhmm, to_min
 
 Day = date  # alias: models have a field named "date" that shadows the type
@@ -49,11 +49,28 @@ class Survey(BaseModel):
     diet: Literal["none", "vegetarian", "vegan", "pescatarian", "low_carb", "keto", "gluten_free", "dairy_free"] = "none"
     wake_time: str = Field("06:00", pattern=HHMM)
     sleep_time: str = Field("22:00", pattern=HHMM)
+    work_start: str | None = Field(None, pattern=HHMM)  # None = no set work hours
+    work_end: str | None = Field(None, pattern=HHMM)
+    work_days: list[int] = [0, 1, 2, 3, 4]
+    walk_breaks: int = Field(2, ge=0, le=4)
+    walk_break_min: Literal[5, 10, 15] = 10
+    muscle_goal: Literal["lose_fat", "tone", "build_muscle", "strength"] = "lose_fat"
+    focus_areas: list[Literal["arms", "chest", "back", "shoulders", "core", "glutes", "legs"]] = []
+    steps_goal: int | None = Field(None, ge=1000, le=40000)
+    activity_radius_mi: int = Field(25, ge=1, le=50)
 
     @model_validator(mode="after")
     def _times(self):
         if to_min(self.sleep_time) - to_min(self.wake_time) < 6 * 60:
             raise ValueError("sleep_time must be at least 6 hours after wake_time")
+        if (self.work_start is None) != (self.work_end is None):
+            raise ValueError("give both work_start and work_end, or neither")
+        if self.work_start and to_min(self.work_end) <= to_min(self.work_start):
+            raise ValueError("work_end must be after work_start")
+        if any(d < 0 or d > 6 for d in self.work_days):
+            raise ValueError("work_days must be 0 (Mon) .. 6 (Sun)")
+        self.work_days = sorted(set(self.work_days))
+        self.focus_areas = list(dict.fromkeys(self.focus_areas))
         return self
 
 
@@ -279,6 +296,10 @@ def save_profile(con, survey: dict, bg: BackgroundTasks) -> dict:
         survey.update(lat=hits[0]["lat"], lon=hits[0]["lon"], location_label=hits[0]["label"])
     old = get_profile(con)
     plan = compute_plan(survey)
+    con.execute("DELETE FROM schedule_events WHERE kind = 'work'")  # the survey owns these rows
+    if survey.get("work_start"):
+        con.executemany('INSERT INTO schedule_events (weekday, title, start, "end", kind) VALUES (?,?,?,?,?)',
+                        [(wd, "Work", survey["work_start"], survey["work_end"], "work") for wd in survey.get("work_days", [])])
     con.execute("INSERT OR REPLACE INTO profile (id, survey, plan, updated_at) VALUES (1, ?, ?, ?)",
                 (json.dumps(survey), json.dumps(plan), datetime.now().isoformat(timespec="seconds")))
     if not old or (round(old["survey"]["lat"], 3), round(old["survey"]["lon"], 3)) != (round(survey["lat"], 3), round(survey["lon"], 3)):
@@ -353,7 +374,11 @@ def today(d: date | None = Query(None, alias="date")):
     hours = [h for h in wx["hourly"] if h["time"].startswith(d.isoformat())] if wx else []
     windows = find_open_windows([(to_min(e["start"]), to_min(e["end"])) for e in events], to_min(s["wake_time"]), to_min(s["sleep_time"]) - 30)
     joined = [{"title": e["title"], "start": e["start"], "intensity": e["intensity"]} for e in events if e["kind"] == "community"]
-    day = build_day(plan["week"][d.weekday()], windows, hours, s["access"], s["activities"], d.weekday() >= 5, joined, overrides)
+    works_today = s.get("work_start") and d.weekday() in s.get("work_days", [])
+    walk = {"count": s.get("walk_breaks", 2), "minutes": s.get("walk_break_min", 10),
+            "work": (to_min(s["work_start"]), to_min(s["work_end"])) if works_today else None}
+    day = build_day(plan["week"][d.weekday()], windows, hours, s["access"], s["activities"], d.weekday() >= 5, joined,
+                    overrides, walk)
     daily = next((x for x in wx["daily"] if x["date"] == d.isoformat()), None) if wx else None
     return {"date": d.isoformat(), "weekday": d.strftime("%A"), "events": events,
             "windows": [{"start": f"{a // 60:02d}:{a % 60:02d}", "end": f"{b // 60:02d}:{b % 60:02d}", "minutes": b - a} for a, b in windows],
@@ -588,15 +613,16 @@ def load_demo(bg: BackgroundTasks):
     survey = Survey(name="Alex", location="Minneapolis, MN", location_label="Minneapolis, Minnesota, US", lat=44.98, lon=-93.2638,
                     weight_lb=212, target_weight_lb=185, timeline_weeks=20, height_in=70, age=34, sex="male",
                     activity_level="light", access="home_weights", activities=["running", "lifting", "pickleball"],
-                    diet="none", wake_time="06:00", sleep_time="22:30").model_dump()
+                    diet="none", wake_time="06:00", sleep_time="22:30", work_start="09:00", work_end="17:00",
+                    muscle_goal="build_muscle", focus_areas=["core", "back"], steps_goal=9000).model_dump()
     today_ = date.today()
     rng = random.Random(7)
     with db.tx() as con:
-        for t in ("schedule_events", "habits", "weights", "overrides", "rsvps", "profile"):
+        for t in ("schedule_events", "habits", "weights", "overrides", "rsvps", "profile", "goals", "workout_log", "workouts"):
             con.execute(f"DELETE FROM {t}")
         con.execute("DELETE FROM community_events WHERE source = 'user'")
         save_profile(con, survey, bg)
-        rows = [(wd, "Work", "09:00", "17:00") for wd in range(5)] + [(wd, "Commute", "08:15", "09:00") for wd in range(5)]
+        rows = [(wd, "Commute", "08:15", "09:00") for wd in range(5)]
         rows += [(1, "Kids' soccer practice", "17:30", "18:45"), (3, "Kids' soccer practice", "17:30", "18:45"),
                  (5, "Errands", "11:00", "12:30"), (6, "Family brunch", "10:00", "11:30")]
         con.executemany('INSERT INTO schedule_events (weekday, title, start, "end") VALUES (?,?,?,?)', rows)
@@ -610,6 +636,191 @@ def load_demo(bg: BackgroundTasks):
             for k in HABITS:
                 con.execute("INSERT INTO habits (date, key, done) VALUES (?,?,?)", (d, k, int(i <= 5 or rng.random() < 0.7)))
     return read_profile()
+
+
+# ---------- workouts: suggestions, your own, ratings and a log ----------
+class WorkoutIn(BaseModel):
+    name: str = Field(..., min_length=3, max_length=80)
+    type: Literal["strength", "cardio", "sport", "recovery", "other"] = "other"
+    duration_min: int = Field(30, ge=5, le=300)
+    description: str = Field("", max_length=500)
+
+
+class RatingIn(BaseModel):
+    rating: int | None = Field(None, ge=1, le=5)
+
+
+class LogIn(BaseModel):
+    date: Day
+    duration_min: int | None = Field(None, ge=1, le=600)
+    rating: int | None = Field(None, ge=1, le=5)
+    notes: str = Field("", max_length=300)
+
+
+def suggested_workouts(survey: dict) -> list[tuple]:
+    """(name, type, minutes, description) built from the same templates the daily plan uses."""
+    access, prefs, goal = survey["access"], survey.get("activities", []), survey.get("muscle_goal", "lose_fat")
+    out = []
+    for focus in ("Upper Body", "Lower Body", "Full Body"):
+        ex = strength_exercises(access, focus, goal, survey.get("focus_areas", []))
+        out.append((f"{focus} {GOAL_LABEL[goal]}", "strength", 45, ", ".join(f"{e['name']} {e['sets']}x{e['reps']}" for e in ex)))
+    out.append(("Park Bodyweight Circuit", "strength", 30, "Push-ups, walking lunges, step-ups and planks at a park."))
+    if "running" in prefs:
+        out += [("Zone 2 Run", "cardio", 35, "Easy, conversational pace."),
+                ("Run Intervals", "cardio", 30, "Warm up 10 min, 6 x 1 min fast / 2 min easy, cool down.")]
+    out += [("Brisk Walk", "cardio", 35, "Steady pace you can still talk at."),
+            ("Indoor Cardio HIIT", "cardio", 20, "Jumping jacks, high knees, burpees, skater hops; 30 s rest between moves.")]
+    if access == "gym":
+        out.append(("Treadmill / Bike Intervals", "cardio", 30, "8 rounds of 1 min hard, 2 min easy."))
+    if "pickleball" in prefs:
+        out.append(("Pickleball Open Play", "sport", 60, "Drop-in games at a nearby court."))
+    if "walking" in prefs or not prefs:
+        out.append(("Trail Hike", "sport", 60, "Steady hike on a local trail."))
+    out.append(("Mobility Flow", "recovery", 20, "Cat-cow, world's greatest stretch, 90/90 hip switches, thoracic rotations."))
+    return out
+
+
+@app.get("/api/workouts")
+def list_workouts():
+    with db.tx() as con:
+        p = get_profile(con)
+        if p:
+            fresh = suggested_workouts(p["survey"])
+            names = [w[0] for w in fresh]
+            # suggestions from an older survey answer go away unless you rated or logged them
+            con.execute(f"""DELETE FROM workouts WHERE source = 'suggested' AND rating IS NULL AND name NOT IN ({",".join("?" * len(names))})
+                            AND id NOT IN (SELECT workout_id FROM workout_log WHERE workout_id IS NOT NULL)""", names)
+            con.executemany("INSERT OR IGNORE INTO workouts (name, type, duration_min, description, source) VALUES (?,?,?,?,'suggested')", fresh)
+        rows = [dict(r) for r in con.execute("""SELECT w.*, COUNT(l.id) AS times_done, MAX(l.date) AS last_done
+                    FROM workouts w LEFT JOIN workout_log l ON l.workout_id = w.id GROUP BY w.id
+                    ORDER BY w.rating IS NULL, w.rating DESC, times_done DESC, w.name""")]
+        log = [dict(r) for r in con.execute("SELECT * FROM workout_log ORDER BY date DESC, id DESC LIMIT 30")]
+    return {"workouts": rows, "log": log}
+
+
+@app.post("/api/workouts", status_code=201)
+def add_workout(w: WorkoutIn):
+    with db.tx() as con:
+        if con.execute("SELECT 1 FROM workouts WHERE name = ? COLLATE NOCASE", (w.name.strip(),)).fetchone():
+            raise HTTPException(409, f"You already have a workout called '{w.name.strip()}'.")
+        wid = con.execute("INSERT INTO workouts (name, type, duration_min, description, source) VALUES (?,?,?,?,'user')",
+                          (w.name.strip(), w.type, w.duration_min, w.description)).lastrowid
+    return {"id": wid}
+
+
+@app.put("/api/workouts/{wid}/rating")
+def rate_workout(wid: int, r: RatingIn):
+    with db.tx() as con:
+        if not con.execute("UPDATE workouts SET rating = ? WHERE id = ?", (r.rating, wid)).rowcount:
+            raise HTTPException(404, "Workout not found")
+    return {"ok": True}
+
+
+@app.delete("/api/workouts/{wid}")
+def delete_workout(wid: int):
+    with db.tx() as con:
+        row = con.execute("SELECT source FROM workouts WHERE id = ?", (wid,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Workout not found")
+        if row["source"] != "user":
+            raise HTTPException(409, "Suggested workouts can't be deleted; rate them low to push them down the list.")
+        con.execute("UPDATE workout_log SET workout_id = NULL WHERE workout_id = ?", (wid,))
+        con.execute("DELETE FROM workouts WHERE id = ?", (wid,))
+    return {"ok": True}
+
+
+@app.post("/api/workouts/{wid}/log", status_code=201)
+def log_workout(wid: int, l: LogIn):
+    with db.tx() as con:
+        w = con.execute("SELECT * FROM workouts WHERE id = ?", (wid,)).fetchone()
+        if not w:
+            raise HTTPException(404, "Workout not found")
+        lid = con.execute("INSERT INTO workout_log (date, workout_id, name, duration_min, rating, notes) VALUES (?,?,?,?,?,?)",
+                          (l.date.isoformat(), wid, w["name"], l.duration_min or w["duration_min"], l.rating, l.notes)).lastrowid
+        if l.rating:
+            con.execute("UPDATE workouts SET rating = ? WHERE id = ?", (l.rating, wid))
+        con.execute("INSERT OR REPLACE INTO habits (date, key, done) VALUES (?, 'workout', 1)", (l.date.isoformat(),))
+    return {"id": lid}
+
+
+@app.delete("/api/workout-log/{lid}")
+def delete_log(lid: int):
+    with db.tx() as con:
+        if not con.execute("DELETE FROM workout_log WHERE id = ?", (lid,)).rowcount:
+            raise HTTPException(404, "Log entry not found")
+    return {"ok": True}
+
+
+# ---------- physical goals ----------
+class GoalIn(BaseModel):
+    title: str = Field(..., min_length=3, max_length=100)
+    kind: Literal["endurance", "strength", "skill", "other"] = "other"
+    target_date: Day
+    unit: str | None = Field(None, max_length=12)
+    start_value: float | None = None
+    target_value: float | None = None
+    current_value: float | None = None
+    lower_is_better: bool = False
+
+    @model_validator(mode="after")
+    def _check(self):
+        if (self.start_value is None) != (self.target_value is None):
+            raise ValueError("give both a starting value and a target value, or neither")
+        if self.start_value is not None and self.start_value == self.target_value:
+            raise ValueError("target value must differ from the starting value")
+        return self
+
+
+def goal_view(g: dict, today_: date) -> dict:
+    created, due = date.fromisoformat(g["created"]), date.fromisoformat(g["target_date"])
+    g["lower_is_better"] = bool(g["lower_is_better"])
+    g["days_left"] = (due - today_).days
+    g["progress_pct"] = g["week_target"] = None
+    if g["start_value"] is not None:
+        cur = g["current_value"] if g["current_value"] is not None else g["start_value"]
+        span = g["target_value"] - g["start_value"]
+        g["progress_pct"] = round(max(0.0, min(1.0, (cur - g["start_value"]) / span)) * 100)
+        # on a straight line from start to target, where you should be by the end of this week
+        total = max(1, (due - created).days)
+        frac = min(1.0, max(0.0, ((today_ + timedelta(days=6 - today_.weekday())) - created).days / total))
+        g["week_target"] = round(g["start_value"] + span * frac, 1)
+    return g
+
+
+@app.get("/api/goals")
+def list_goals():
+    with db.tx() as con:
+        rows = [dict(r) for r in con.execute("SELECT * FROM goals ORDER BY target_date")]
+    return {"goals": [goal_view(g, date.today()) for g in rows]}
+
+
+@app.post("/api/goals", status_code=201)
+def add_goal(g: GoalIn):
+    with db.tx() as con:
+        gid = con.execute("""INSERT INTO goals (title, kind, unit, start_value, target_value, current_value, lower_is_better,
+                             target_date, created) VALUES (?,?,?,?,?,?,?,?,?)""",
+                          (g.title.strip(), g.kind, g.unit, g.start_value, g.target_value, g.current_value,
+                           int(g.lower_is_better), g.target_date.isoformat(), date.today().isoformat())).lastrowid
+    return {"id": gid}
+
+
+@app.put("/api/goals/{gid}")
+def update_goal(gid: int, g: GoalIn):
+    with db.tx() as con:
+        if not con.execute("""UPDATE goals SET title=?, kind=?, unit=?, start_value=?, target_value=?, current_value=?,
+                              lower_is_better=?, target_date=? WHERE id=?""",
+                           (g.title.strip(), g.kind, g.unit, g.start_value, g.target_value, g.current_value,
+                            int(g.lower_is_better), g.target_date.isoformat(), gid)).rowcount:
+            raise HTTPException(404, "Goal not found")
+    return {"ok": True}
+
+
+@app.delete("/api/goals/{gid}")
+def delete_goal(gid: int):
+    with db.tx() as con:
+        if not con.execute("DELETE FROM goals WHERE id = ?", (gid,)).rowcount:
+            raise HTTPException(404, "Goal not found")
+    return {"ok": True}
 
 
 # Serve the built frontend (production mode) when it exists.

@@ -1,6 +1,7 @@
-import { Flame, Scale, Trash2, TrendingDown } from 'lucide-react'
+import { Flag, Flame, Scale, Trash2, TrendingDown } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api, isoDate, type HabitKey, type Progress as ProgressData } from '@/api'
+import { Goals } from '@/components/goals'
 import { ErrorBox, Field, PageHeader, Section, Spinner, Stat } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -28,7 +29,10 @@ export default function ProgressPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="Progress Log" description="Weigh-ins, your trend against the plan, and habit consistency." />
+      <PageHeader title="Progress Log" description="Your physical goals, weigh-ins, your trend against the plan, and habit consistency." />
+      <Section title="Physical goals" icon={<Flag className="size-5 text-primary" />} description="Update your latest result to move the progress bar.">
+        <Goals />
+      </Section>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="Current" value={`${p.current_weight} lb`} sub={`started at ${p.start_weight} lb`} />
         <Stat label="Lost so far" value={`${p.lost} lb`} sub={`goal ${p.target_weight} lb`} />

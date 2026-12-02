@@ -25,7 +25,10 @@ type EventResp = { events: CommunityEvent[]; refreshing: boolean; notes: string[
 export default function Community({ profile }: { profile: Profile }) {
   const city = profile.survey.location_label ?? profile.survey.location
   const [resp, setResp] = useState<EventResp | null>(null)
-  const events = resp?.events ?? null
+  const [radius, setRadius] = useState(profile.survey.activity_radius_mi ?? 25)
+  // events whose location couldn't be mapped have no distance; keep them rather than hide real listings
+  const events = resp?.events.filter(e => e.venue.distance_km == null || e.venue.distance_km * 0.621 <= radius) ?? null
+  const hidden = (resp?.events.length ?? 0) - (events?.length ?? 0)
   const [venues, setVenues] = useState<VenueResp | null>(null)
   const [f, setF] = useState<Filters>({ category: ALL, skill: ALL, weekday: ALL, indoor: ALL })
   const [msg, setMsg] = useState('')
@@ -103,6 +106,12 @@ export default function Community({ profile }: { profile: Profile }) {
         </div>
       )}
       {resp?.notes.map(n => <Notice key={n} tone="info">{n}</Notice>)}
+
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-card px-3 py-2">
+        <label htmlFor="radius" className="text-sm font-medium">Within {radius} miles</label>
+        <input id="radius" type="range" min={1} max={50} value={radius} onChange={e => setRadius(Number(e.target.value))} className="min-w-40 flex-1 accent-primary" />
+        {hidden > 0 && <span className="text-xs text-muted-foreground">{hidden} farther event{hidden > 1 ? 's' : ''} hidden</span>}
+      </div>
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {filter('category', 'Category', Object.entries(CATEGORY_LABEL))}

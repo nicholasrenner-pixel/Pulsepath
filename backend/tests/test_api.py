@@ -135,6 +135,61 @@ def test_calendar_week_and_ics_export(client):
     assert r.headers["content-type"].startswith("text/calendar") and "attachment" in r.headers["content-disposition"]
     body = r.text
     assert body.startswith("BEGIN:VCALENDAR\r\n") and body.endswith("END:VCALENDAR\r\n")
-    assert f"DTSTART:{start.strftime('%Y%m%d')}T100000" in body and "SUMMARY:Dentist\; checkup\, yearly" in body
+    assert f"DTSTART:{start.strftime('%Y%m%d')}T100000" in body and r"SUMMARY:Dentist\; checkup\, yearly" in body
     assert body.count("BEGIN:VEVENT") == body.count("END:VEVENT") > 1
     assert client.get("/api/calendar", params={"days": 99}).status_code == 422
+
+
+def test_work_hours_from_survey_become_schedule_blocks(client):
+    work = {**SURVEY, "work_start": "08:00", "work_end": "16:30", "work_days": [0, 2, 4]}
+    assert client.put("/api/profile", json=work).status_code == 200
+    rows = client.get("/api/schedule").json()["templates"]
+    assert [(r["weekday"], r["start"], r["end"]) for r in rows if r["kind"] == "work"] == [(0, "08:00", "16:30"), (2, "08:00", "16:30"), (4, "08:00", "16:30")]
+    client.put("/api/profile", json={**work, "work_start": None, "work_end": None})
+    assert not [r for r in client.get("/api/schedule").json()["templates"] if r["kind"] == "work"]
+    assert client.put("/api/profile", json={**work, "work_end": "07:00"}).status_code == 422
+
+
+def test_workouts_suggest_rate_add_and_log(client):
+    client.put("/api/profile", json=SURVEY)
+    ws = client.get("/api/workouts").json()["workouts"]
+    assert any(w["name"] == "Zone 2 Run" and w["source"] == "suggested" for w in ws)
+    mine = client.post("/api/workouts", json={"name": "Hill Repeats", "type": "cardio", "duration_min": 40}).json()["id"]
+    assert client.post("/api/workouts", json={"name": "hill repeats"}).status_code == 409
+    run = next(w["id"] for w in ws if w["name"] == "Zone 2 Run")
+    client.put(f"/api/workouts/{run}/rating", json={"rating": 3})
+    d = date.today().isoformat()
+    assert client.post(f"/api/workouts/{mine}/log", json={"date": d, "rating": 5}).status_code == 201
+    got = client.get("/api/workouts").json()
+    assert [w["name"] for w in got["workouts"][:2]] == ["Hill Repeats", "Zone 2 Run"]  # rating list: best first
+    assert got["workouts"][0]["times_done"] == 1 and got["log"][0]["name"] == "Hill Repeats"
+    assert client.get("/api/today").json()["habits"]["workout"] is True
+    assert client.put(f"/api/workouts/{run}/rating", json={"rating": 6}).status_code == 422
+    assert client.delete(f"/api/workouts/{run}").status_code == 409
+    assert client.delete(f"/api/workouts/{mine}").json()["ok"]
+
+
+def test_goals_progress_and_weekly_target(client):
+    due = (date.today() + timedelta(days=70)).isoformat()
+    body = {"title": "Half marathon under 2:00", "kind": "endurance", "unit": "min", "start_value": 150,
+            "target_value": 120, "current_value": 141, "lower_is_better": True, "target_date": due}
+    gid = client.post("/api/goals", json=body).json()["id"]
+    g = client.get("/api/goals").json()["goals"][0]
+    assert g["progress_pct"] == 30 and g["days_left"] == 70 and 120 < g["week_target"] <= 150
+    client.put(f"/api/goals/{gid}", json={**body, "current_value": 118})
+    assert client.get("/api/goals").json()["goals"][0]["progress_pct"] == 100
+    client.post("/api/goals", json={"title": "Hike Mount Rainier", "kind": "skill", "target_date": due})
+    assert client.get("/api/goals").json()["goals"][1]["progress_pct"] is None
+    assert client.post("/api/goals", json={**body, "target_value": None}).status_code == 422
+    assert client.delete(f"/api/goals/{gid}").json()["ok"]
+
+
+def test_suggestions_follow_survey_changes_but_keep_rated(client):
+    client.put("/api/profile", json=SURVEY)
+    ws = client.get("/api/workouts").json()["workouts"]
+    upper = next(w for w in ws if w["name"] == "Upper Body Strength")
+    lower = next(w for w in ws if w["name"] == "Lower Body Strength")
+    client.put(f"/api/workouts/{upper['id']}/rating", json={"rating": 4})
+    client.put("/api/profile", json={**SURVEY, "muscle_goal": "build_muscle"})
+    names = [w["name"] for w in client.get("/api/workouts").json()["workouts"]]
+    assert "Upper Body Muscle" in names and "Upper Body Strength" in names and lower["name"] not in names

@@ -19,6 +19,30 @@ export interface Survey {
   diet: string
   wake_time: string
   sleep_time: string
+  work_start: string | null
+  work_end: string | null
+  work_days: number[]
+  walk_breaks: number
+  walk_break_min: 5 | 10 | 15
+  muscle_goal: MuscleGoal
+  focus_areas: FocusArea[]
+  steps_goal: number | null
+  activity_radius_mi: number
+}
+
+export type MuscleGoal = 'lose_fat' | 'tone' | 'build_muscle' | 'strength'
+export type FocusArea = 'arms' | 'chest' | 'back' | 'shoulders' | 'core' | 'glutes' | 'legs'
+
+export interface Workout {
+  id: number; name: string; type: string; duration_min: number; description: string | null
+  source: 'suggested' | 'user'; rating: number | null; times_done: number; last_done: string | null
+}
+export interface WorkoutLog { id: number; date: string; workout_id: number | null; name: string; duration_min: number; rating: number | null; notes: string }
+
+export interface Goal {
+  id: number; title: string; kind: 'endurance' | 'strength' | 'skill' | 'other'; unit: string | null
+  start_value: number | null; target_value: number | null; current_value: number | null; lower_is_better: boolean
+  target_date: string; created: string; days_left: number; progress_pct: number | null; week_target: number | null
 }
 
 export interface Exercise { name: string; sets: number; reps: string }
@@ -39,7 +63,7 @@ export interface WxSnap { temp: number; feels: number; precip_prob: number; wind
 export interface Rec {
   slot: string; kind: 'workout' | 'movement'; session_type: string; start: string; end: string; duration_min: number
   mode: 'indoor' | 'outdoor'; auto_mode: 'indoor' | 'outdoor'; swapped: boolean; title: string; label: string
-  weather_reason: string; weather: WxSnap | null; details: string; exercises: Exercise[]
+  weather_reason: string; weather: WxSnap | null; details: string; exercises: Exercise[]; gear: string[]
 }
 
 export type HabitKey = 'workout' | 'nutrition' | 'water' | 'steps'

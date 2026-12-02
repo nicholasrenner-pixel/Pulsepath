@@ -1,7 +1,6 @@
 import {
   ArrowLeftRight, Briefcase, CalendarPlus, CalendarRange, ChevronDown, ChevronLeft, ChevronRight, Droplets, Dumbbell, Flame,
-  Footprints, Home, Info, Plus, Repeat, Sun, Trash2, TreePine, Users, Utensils, Wind,
-} from 'lucide-react'
+  Footprints, Home, Info, Plus, Repeat, Sun, Trash2, TreePine, Users, Utensils, Shirt, Wind } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api, DAYS, fmt12, isoDate, type Forecast, type HabitKey, type Profile, type Rec, type ScheduleEvent, type Today } from '@/api'
 import { ErrorBox, Field, Notice, PageHeader, Section, Spinner, ToneBadge, WxIcon } from '@/components/common'
@@ -241,6 +240,12 @@ function RecRow({ r, onSwap }: { r: Rec; onSwap: () => void }) {
           <ModeBadge r={r} />
           <Button variant="outline" size="xs" onClick={onSwap} title="Swap indoor / outdoor"><ArrowLeftRight />Swap</Button>
         </div>
+        {r.gear?.length > 0 && (
+          <p className="mt-2 flex flex-wrap items-center gap-1 text-xs" aria-label="What to wear and bring">
+            <Shirt className="size-3.5 text-muted-foreground" /><span className="text-muted-foreground">Wear &amp; bring:</span>
+            {r.gear.map(g => <span key={g} className="rounded-full border bg-background px-2 py-0.5">{g}</span>)}
+          </p>
+        )}
         {workout && (r.exercises.length > 0 || r.details) && (
           <>
             <Button variant="link" size="xs" className="mt-1 h-auto px-0" onClick={() => setOpen(!open)} aria-expanded={open}>

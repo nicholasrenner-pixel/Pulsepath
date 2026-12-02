@@ -1,6 +1,7 @@
 import { ArrowLeft, ArrowRight, Check, MapPin, Sparkles } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { api, type Activity, type Plan, type Profile, type Survey } from '@/api'
+import { api, DAYS, type Activity, type FocusArea, type MuscleGoal, type Plan, type Profile, type Survey } from '@/api'
+import { Goals } from '@/components/goals'
 import { LocationCombobox, type Place } from '@/components/location-combobox'
 import { ChoiceCard, ErrorBox, Field, Notice, PageHeader, Stat } from '@/components/common'
 import { Button } from '@/components/ui/button'
@@ -14,13 +15,15 @@ import { Switch } from '@/components/ui/switch'
 const DEFAULT: Survey = {
   name: '', location: '', location_label: null, lat: null, lon: null, weight_lb: 190, target_weight_lb: 170, timeline_weeks: 16,
   height_in: 68, age: 35, sex: 'female', activity_level: 'light', access: 'home_weights', activities: ['walking'], diet: 'none',
-  wake_time: '06:00', sleep_time: '22:00',
+  wake_time: '06:00', sleep_time: '22:00', work_start: '09:00', work_end: '17:00', work_days: [0, 1, 2, 3, 4],
+  walk_breaks: 2, walk_break_min: 10, muscle_goal: 'lose_fat', focus_areas: [], steps_goal: 8000, activity_radius_mi: 25,
 }
 
 const STEPS = [
-  { title: 'Location & Day', description: 'Where you live and when your day starts and ends.' },
-  { title: 'Body & Goals', description: 'Used for your calorie target and a safe weekly pace.' },
-  { title: 'Lifestyle', description: 'Equipment, favorite activities and how you eat.' },
+  { title: 'Location & Day', description: 'Where you live, your work hours and the walk breaks you want.' },
+  { title: 'Body & Goals', description: 'Used for your calorie target, a safe weekly pace and how you train.' },
+  { title: 'Lifestyle', description: 'Equipment, favorite activities, how far you will travel and how you eat.' },
+  { title: 'Fitness Goals', description: 'Races, lifts or challenges you are working toward. Optional; you can add more later.' },
   { title: 'Review Plan', description: 'Your calculated targets and training week.' },
 ]
 const LEVELS = [['sedentary', 'Sedentary', 'Desk job, little exercise'], ['light', 'Light', '1-3 workouts/week'],
@@ -28,11 +31,14 @@ const LEVELS = [['sedentary', 'Sedentary', 'Desk job, little exercise'], ['light
 const ACCESS = [['home_weights', 'Home weights', 'Dumbbells / bands at home'], ['gym', 'Full gym', 'Barbells, machines, treadmill'],
   ['outdoors_only', 'Outdoors / bodyweight', 'No equipment']] as const
 const ACTS: [Activity, string][] = [['running', 'Running'], ['walking', 'Walking / Hiking'], ['lifting', 'Lifting'], ['pickleball', 'Pickleball'], ['team_sports', 'Team sports']]
+const MUSCLE: [MuscleGoal, string, string][] = [['lose_fat', 'Lose fat', 'Keep muscle while the weight comes off'],
+  ['tone', 'Tone up', 'Lighter weights, 12-15 reps'], ['build_muscle', 'Build muscle', '8-12 reps, more volume'], ['strength', 'Get stronger', 'Heavy, 4-6 reps']]
+const AREAS: FocusArea[] = ['arms', 'chest', 'back', 'shoulders', 'core', 'glutes', 'legs']
 const DIETS = [['none', 'No restrictions'], ['vegetarian', 'Vegetarian'], ['vegan', 'Vegan'], ['pescatarian', 'Pescatarian'],
   ['low_carb', 'Low carb'], ['keto', 'Keto'], ['gluten_free', 'Gluten-free'], ['dairy_free', 'Dairy-free']] as const
 
 export default function SurveyPage({ initial, onboarding, onSaved }: { initial?: Survey; onboarding?: boolean; onSaved: (p: Profile) => void }) {
-  const [s, setS] = useState<Survey>(initial ?? DEFAULT)
+  const [s, setS] = useState<Survey>({ ...DEFAULT, ...initial })
   const [step, setStep] = useState(0)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -40,16 +46,18 @@ export default function SurveyPage({ initial, onboarding, onSaved }: { initial?:
   const set = <K extends keyof Survey>(k: K, v: Survey[K]) => setS(x => ({ ...x, [k]: v }))
 
   useEffect(() => {
-    if (step !== 3) return
+    if (step !== 4) return
     api<Plan>('/plan/preview', { method: 'POST', body: s }).then(setPreview).catch(e => setErr(e.message))
   }, [step, s])
 
   const pick = (p: Place) => setS(x => ({ ...x, location: p.label, location_label: p.label, lat: p.lat, lon: p.lon }))
 
   const valid = [
-    s.location.trim().length >= 2 && s.wake_time < s.sleep_time,
-    s.weight_lb >= 80 && s.target_weight_lb >= 80 && s.height_in >= 48 && s.age >= 16 && s.timeline_weeks >= 1,
+    s.location.trim().length >= 2 && s.wake_time < s.sleep_time && (!s.work_start || (!!s.work_end && s.work_start < s.work_end && s.work_days.length > 0)),
+    s.weight_lb >= 80 && s.target_weight_lb >= 80 && s.height_in >= 48 && s.age >= 16 && s.timeline_weeks >= 1
+      && (s.steps_goal == null || (s.steps_goal >= 1000 && s.steps_goal <= 40000)),
     s.activities.length > 0,
+    true,
     true,
   ]
 
@@ -88,7 +96,7 @@ export default function SurveyPage({ initial, onboarding, onSaved }: { initial?:
           <span className="text-muted-foreground">{STEPS[step].title}</span>
         </div>
         <Progress value={((step + 1) / STEPS.length) * 100} aria-label="Survey progress" className="h-1.5" />
-        <ol className="hidden grid-cols-4 gap-2 sm:grid" aria-label="Survey steps">
+        <ol className="hidden grid-cols-5 gap-2 sm:grid" aria-label="Survey steps">
           {STEPS.map((t, i) => (
             <li key={t.title}>
               <Button variant="ghost" size="sm" className="w-full justify-start" aria-current={i === step ? 'step' : undefined}
@@ -122,6 +130,45 @@ export default function SurveyPage({ initial, onboarding, onSaved }: { initial?:
                 <Field label="Usual wake time" htmlFor="wake"><Input id="wake" type="time" value={s.wake_time} onChange={e => set('wake_time', e.target.value)} /></Field>
                 <Field label="Usual bedtime" htmlFor="sleep"><Input id="sleep" type="time" value={s.sleep_time} onChange={e => set('sleep_time', e.target.value)} /></Field>
               </div>
+              <div className="space-y-3 rounded-lg border p-3">
+                <Label htmlFor="has-work" className="flex cursor-pointer items-center justify-between font-normal">
+                  <span><span className="font-medium">I work set hours</span><span className="block text-xs text-muted-foreground">Added to your schedule so workouts are planned around them.</span></span>
+                  <Switch id="has-work" checked={!!s.work_start} onCheckedChange={c => setS(x => ({ ...x, work_start: c ? '09:00' : null, work_end: c ? '17:00' : null }))} />
+                </Label>
+                {s.work_start && (
+                  <>
+                    <div className="grid grid-cols-2 gap-4">
+                      <Field label="Work starts" htmlFor="ws"><Input id="ws" type="time" value={s.work_start} onChange={e => set('work_start', e.target.value)} /></Field>
+                      <Field label="Work ends" htmlFor="we"><Input id="we" type="time" value={s.work_end ?? ''} onChange={e => set('work_end', e.target.value)} /></Field>
+                    </div>
+                    <div className="grid gap-1.5">
+                      <Label id="wd-label">Work days</Label>
+                      <div className="flex flex-wrap gap-1.5" role="group" aria-labelledby="wd-label">
+                        {DAYS.map((d, i) => {
+                          const on = s.work_days.includes(i)
+                          return <Button key={d} type="button" size="sm" variant={on ? 'default' : 'outline'} aria-pressed={on}
+                            onClick={() => set('work_days', on ? s.work_days.filter(x => x !== i) : [...s.work_days, i].sort())}>{d}</Button>
+                        })}
+                      </div>
+                    </div>
+                    {s.work_start >= (s.work_end ?? '') && <p className="text-xs text-destructive">Work must end after it starts.</p>}
+                  </>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <Field label="Walk breaks per day" htmlFor="wb" hint={s.work_start ? 'Spaced out across your work hours.' : 'Placed in open gaps in your day.'}>
+                  <Select value={String(s.walk_breaks)} onValueChange={v => set('walk_breaks', Number(v))}>
+                    <SelectTrigger id="wb" className="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent>{[0, 1, 2, 3, 4].map(n => <SelectItem key={n} value={String(n)}>{n === 0 ? 'None' : n}</SelectItem>)}</SelectContent>
+                  </Select>
+                </Field>
+                <Field label="Each break lasts" htmlFor="wbm">
+                  <Select value={String(s.walk_break_min)} onValueChange={v => set('walk_break_min', Number(v) as Survey['walk_break_min'])} disabled={s.walk_breaks === 0}>
+                    <SelectTrigger id="wbm" className="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent>{[5, 10, 15].map(n => <SelectItem key={n} value={String(n)}>{n} minutes</SelectItem>)}</SelectContent>
+                  </Select>
+                </Field>
+              </div>
             </>
           )}
 
@@ -151,6 +198,26 @@ export default function SurveyPage({ initial, onboarding, onSaved }: { initial?:
                   {LEVELS.map(([k, l, d]) => <ChoiceCard key={k} selected={s.activity_level === k} onClick={() => set('activity_level', k)} title={l} description={d} />)}
                 </div>
               </div>
+              <div className="grid gap-1.5">
+                <Label>Muscle goal</Label>
+                <div className="grid gap-2 sm:grid-cols-4">
+                  {MUSCLE.map(([k, l, d]) => <ChoiceCard key={k} selected={s.muscle_goal === k} onClick={() => set('muscle_goal', k)} title={l} description={d} />)}
+                </div>
+              </div>
+              <div className="grid gap-1.5">
+                <Label id="fa-label">Areas to focus on (optional)</Label>
+                <div className="flex flex-wrap gap-1.5" role="group" aria-labelledby="fa-label">
+                  {AREAS.map(a => {
+                    const on = s.focus_areas.includes(a)
+                    return <Button key={a} type="button" size="sm" variant={on ? 'default' : 'outline'} aria-pressed={on} className="capitalize"
+                      onClick={() => set('focus_areas', on ? s.focus_areas.filter(x => x !== a) : [...s.focus_areas, a])}>{a}</Button>
+                  })}
+                </div>
+                <p className="text-xs text-muted-foreground">Adds an extra exercise for these areas on the days that train them.</p>
+              </div>
+              <Field label="Daily step goal" htmlFor="steps" hint="Most people start around 7,000-10,000.">
+                <Num id="steps" value={s.steps_goal ?? NaN} onChange={v => set('steps_goal', Number.isNaN(v) ? null : v)} suffix="steps" />
+              </Field>
             </>
           )}
 
@@ -177,6 +244,10 @@ export default function SurveyPage({ initial, onboarding, onSaved }: { initial?:
                 </div>
                 {s.activities.length === 0 && <p className="text-xs text-destructive">Pick at least one activity.</p>}
               </div>
+              <Field label={`Show activities within ${s.activity_radius_mi} miles`} htmlFor="radius" hint="You can change this any time on the Community page.">
+                <input id="radius" type="range" min={1} max={50} value={s.activity_radius_mi} onChange={e => set('activity_radius_mi', Number(e.target.value))}
+                  className="w-full accent-primary sm:w-72" />
+              </Field>
               <Field label="Dietary preference" htmlFor="diet">
                 <Select value={s.diet} onValueChange={v => set('diet', v)}>
                   <SelectTrigger id="diet" className="w-full sm:w-72"><SelectValue /></SelectTrigger>
@@ -186,7 +257,9 @@ export default function SurveyPage({ initial, onboarding, onSaved }: { initial?:
             </>
           )}
 
-          {step === 3 && (preview ? (
+          {step === 3 && <Goals compact />}
+
+          {step === 4 && (preview ? (
             <>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 <Stat label="Daily calories" value={preview.calories} sub={`TDEE ${preview.tdee} · BMR ${preview.bmr}`} />
@@ -211,7 +284,7 @@ export default function SurveyPage({ initial, onboarding, onSaved }: { initial?:
         </CardContent>
         <CardFooter className="justify-between border-t">
           <Button variant="ghost" onClick={() => setStep(step - 1)} disabled={step === 0}><ArrowLeft />Back</Button>
-          {step < 3
+          {step < 4
             ? <Button onClick={() => setStep(step + 1)} disabled={!valid[step]}>Next<ArrowRight /></Button>
             : <Button onClick={save} disabled={busy}><Check />{busy ? 'Saving…' : onboarding ? 'Create my plan' : 'Save & recalculate'}</Button>}
         </CardFooter>

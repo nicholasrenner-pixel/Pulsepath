@@ -43,7 +43,7 @@ def fetch_runsignup(zipcode: str | None, city: str, state: str | None, days: int
     today = today or date.today()
     params = {"format": "json", "start_date": today.isoformat(), "end_date": (today + timedelta(days=days)).isoformat(),
               "results_per_page": 100, "events": "T", "only_races_with_results": "F"}
-    params |= {"zipcode": zipcode, "radius": 25} if zipcode else {"city": city, **({"state": state} if state else {})}
+    params |= {"zipcode": zipcode, "radius": 50} if zipcode else {"city": city, **({"state": state} if state else {})}
     r = httpx.get(RUNSIGNUP_URL, params=params, headers=UA, timeout=25)
     r.raise_for_status()
     out = []
@@ -152,7 +152,7 @@ REPORT_TOOL = {
     },
 }
 
-PROMPT = """Find real, upcoming community fitness activities in and near {city} that someone could join in the next {days} days \
+PROMPT = """Find real, upcoming community fitness activities within about 50 miles of {city} that someone could join in the next {days} days \
 (today is {today}): pickleball open play or meetups, running clubs and group runs, adult recreational sports leagues \
 (soccer, basketball, volleyball, softball and similar) and group walks or free outdoor/indoor group fitness classes.
 

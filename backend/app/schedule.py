@@ -70,6 +70,46 @@ def _activity(kind: str, focus: str, mode: str, access: str, prefs: list[str], w
 OUTDOOR_NATURAL = {"cardio", "sport", "recovery", "rest"}
 
 
+def gear(title: str, kind: str, mode: str, start: int, wx: dict | None) -> list[str]:
+    """What to wear and bring, from the forecast for the session's hours and the activity."""
+    t = title.lower()
+    items = ["Water bottle"]
+    if mode == "outdoor":
+        if wx is None:
+            items.append("Check the weather and dress in layers you can remove")
+        else:
+            f = wx["feels"]
+            if f < 20:
+                items += ["Thermal base layer", "Insulated jacket", "Warm hat", "Insulated gloves", "Neck gaiter or face cover"]
+            elif f < 40:
+                items += ["Long-sleeve base layer", "Light insulated jacket", "Hat and gloves"]
+            elif f < 55:
+                items += ["Long sleeves or a light layer you can remove"]
+            elif f < 75:
+                items += ["T-shirt and shorts"]
+            else:
+                items += ["Light, breathable clothes", "Sunscreen and a hat", "Extra water or electrolytes"]
+            if wx["precip_prob"] >= 40:
+                items.append("Waterproof rain shell")
+            if wx["wind"] > 15 and f >= 20:
+                items.append("Windbreaker")
+        if start < 7 * 60 or start >= 18 * 60:  # shortcut: fixed hours, not today's actual sunrise/sunset
+            items.append("Reflective vest or a light (low light)")
+    if "run" in t:
+        items.append("Running shoes")
+    elif "pickleball" in t or "court" in t:
+        items += ["Pickleball paddle and balls", "Court shoes"]
+    elif "hike" in t or "trail" in t:
+        items.append("Trail shoes")
+    elif "walk" in t or kind in ("recovery", "rest", "movement"):
+        items.append("Comfortable walking shoes")
+    if kind == "strength" or "hiit" in t or "circuit" in t:
+        items += ["Towel", "Training shoes"]
+        if mode == "indoor" or "park" in t:
+            items.append("Mat")
+    return items
+
+
 def _window_weather(hours_by_hhmm: dict, start: int, end: int):
     """Worst-case evaluation across the hours a session covers (None if no forecast)."""
     evals = [hours_by_hhmm[h] for h in range(start // 60, (end - 1) // 60 + 1) if h in hours_by_hhmm]
@@ -80,13 +120,16 @@ def _window_weather(hours_by_hhmm: dict, start: int, end: int):
 
 
 def build_day(session: dict, windows: list[tuple[int, int]], hours: list[dict], access: str, prefs: list[str],
-              weekend: bool, community: list[dict], overrides: dict[str, str]) -> dict:
+              weekend: bool, community: list[dict], overrides: dict[str, str], walk: dict | None = None) -> dict:
     """Slot today's main session + movement snacks into open windows.
 
     hours: forecast hours for this date (each with 'time' ISO and 'eval').
     community: joined community events today [{title, start, intensity}].
     overrides: slot id -> 'indoor' | 'outdoor'.
+    walk: {"count": 0-4, "minutes": int, "work": (start_min, end_min) or None}. Walk breaks go inside work hours
+          on work days (evenly spaced), otherwise into open windows.
     """
+    walk = walk or {"count": 2, "minutes": 10, "work": None}
     by_hour = {int(h["time"][11:13]): h for h in hours}
     kind, focus, planned = session["type"], session["focus"], session["duration_min"]
     adjustments = []
@@ -130,6 +173,8 @@ def build_day(session: dict, windows: list[tuple[int, int]], hours: list[dict], 
         dur = max(need, min(planned, used[1] - start) // 5 * 5)
         mode, auto, reason, wx = pick_mode(start, start + dur, "main", kind in OUTDOOR_NATURAL or access == "outdoors_only")
         title, ex, details = _activity(kind, focus, mode, access, prefs, weekend)
+        if kind == "strength" == session["type"] and mode == "indoor" and session.get("exercises"):
+            ex = session["exercises"]  # the plan's exercises carry the muscle goal and focus areas
         label_mode = "" if title.startswith(("Outdoor", "Indoor", "Park", "Home", "Treadmill", "Trail")) else (
             "Outdoor " if mode == "outdoor" and kind != "strength" else "")
         recs.append({"slot": "main", "kind": "workout", "session_type": kind, "start": to_hhmm(start),
@@ -137,22 +182,29 @@ def build_day(session: dict, windows: list[tuple[int, int]], hours: list[dict], 
                      "swapped": mode != auto, "title": f"{dur}-min {label_mode}{title}",
                      "label": f"{dur}-min {label_mode}{title} at {fmt12(start)}", "weather_reason": reason,
                      "weather": ({k: wx[k] for k in ("temp", "feels", "precip_prob", "wind", "label")} if wx else None),
-                     "details": details, "exercises": [e if isinstance(e, dict) else dict(zip(("name", "sets", "reps"), e)) for e in ex]})
+                     "details": details, "exercises": [e if isinstance(e, dict) else dict(zip(("name", "sets", "reps"), e)) for e in ex],
+                     "gear": gear(title, kind, mode, start, wx)})
     else:
         adjustments.append("No open window of 20+ minutes today — try two 10-minute walks instead.")
 
-    snacks = sorted((w for w in windows if w is not used and w[1] - w[0] >= 15),
-                    key=lambda w: abs((w[0] + w[1]) / 2 - 12.5 * 60))[:2]
-    for i, w in enumerate(sorted(snacks), 1):
-        start = -(-w[0] // 5) * 5
-        if w[1] - start < 10:
-            continue
-        mode, auto, reason, wx = pick_mode(start, start + 10, f"move{i}", True)
+    n, mins = walk["count"], walk["minutes"]
+    if walk.get("work"):
+        ws, we = walk["work"]
+        starts = [ws + (we - ws) * k // (n + 1) // 5 * 5 for k in range(1, n + 1)]
+        where = "Break from work"
+    else:
+        snacks = sorted((w for w in windows if w is not used and w[1] - w[0] >= mins + 5),
+                        key=lambda w: abs((w[0] + w[1]) / 2 - 12.5 * 60))[:n]
+        starts = [-(-w[0] // 5) * 5 for w in sorted(snacks)]
+        where = None
+    for i, start in enumerate(starts, 1):
+        mode, auto, reason, wx = pick_mode(start, start + mins, f"move{i}", True)
         title = "Walk Break" if mode == "outdoor" else "Stairs + Desk Mobility"
         recs.append({"slot": f"move{i}", "kind": "movement", "session_type": "movement", "start": to_hhmm(start),
-                     "end": to_hhmm(start + 10), "duration_min": 10, "mode": mode, "auto_mode": auto, "swapped": mode != auto,
-                     "title": f"10-min {title}", "label": f"10-min {title} at {fmt12(start)}", "weather_reason": reason,
+                     "end": to_hhmm(start + mins), "duration_min": mins, "mode": mode, "auto_mode": auto, "swapped": mode != auto,
+                     "title": f"{mins}-min {title}", "label": f"{mins}-min {title} at {fmt12(start)}", "weather_reason": reason,
                      "weather": ({k: wx[k] for k in ("temp", "feels", "precip_prob", "wind", "label")} if wx else None),
-                     "details": "Adds ~1,000 steps toward your daily goal.", "exercises": []})
+                     "details": f"{where + '. ' if where else ''}Adds ~{mins * 100:,} steps toward your daily goal.", "exercises": [],
+                     "gear": gear(title, "movement", mode, start, wx)})
     recs.sort(key=lambda r: r["start"])
     return {"session": {**session, "effective_type": kind, "effective_focus": focus}, "recommendations": recs, "adjustments": adjustments}

@@ -32,6 +32,24 @@ STRENGTH = {
     },
 }
 
+# One extra exercise per focus area, added on the days that train that area.
+ACCESSORY = {
+    "gym": {"arms": ("EZ-Bar Curl", 3, "10-12"), "chest": ("Cable Fly", 3, "12"), "back": ("Chest-Supported Row", 3, "10"),
+            "shoulders": ("Cable Lateral Raise", 3, "15"), "core": ("Hanging Knee Raise", 3, "12"),
+            "glutes": ("Hip Thrust", 3, "10"), "legs": ("Leg Curl", 3, "12")},
+    "home_weights": {"arms": ("DB Hammer Curl", 3, "12"), "chest": ("DB Fly", 3, "12"), "back": ("DB Pullover", 3, "12"),
+                     "shoulders": ("DB Lateral Raise", 3, "15"), "core": ("Hollow Hold", 3, "30 s"),
+                     "glutes": ("DB Hip Thrust", 3, "12"), "legs": ("DB Step-Up", 3, "10/leg")},
+    "outdoors_only": {"arms": ("Diamond Push-Ups", 3, "AMRAP-2"), "chest": ("Decline Push-Ups", 3, "10"),
+                      "back": ("Superman Hold", 3, "30 s"), "shoulders": ("Pike Push-Ups", 3, "8"), "core": ("Hollow Hold", 3, "30 s"),
+                      "glutes": ("Single-Leg Glute Bridge", 3, "12/leg"), "legs": ("Cossack Squat", 3, "8/side")},
+}
+AREAS_FOR = {"Upper Body": {"arms", "chest", "back", "shoulders", "core"}, "Lower Body": {"glutes", "legs", "core"},
+             "Full Body": {"arms", "chest", "back", "shoulders", "core", "glutes", "legs"}}
+# muscle goal -> (sets, reps) for the main lifts; None keeps the template's scheme
+REP_SCHEME = {"strength": (5, "4-6"), "build_muscle": (4, "8-12"), "tone": (3, "12-15"), "lose_fat": None}
+GOAL_LABEL = {"strength": "Strength", "build_muscle": "Muscle", "tone": "Toning", "lose_fat": "Strength"}
+
 MEAL_IDEAS = {
     "none": ["Grilled chicken, rice & roasted veggies", "Greek yogurt + berries + granola", "Turkey & avocado whole-grain wrap"],
     "vegetarian": ["Lentil & veggie curry with brown rice", "Egg-white veggie omelette + toast", "Greek yogurt parfait with chia"],
@@ -54,7 +72,15 @@ def _split_templates(n: int) -> list[str]:
     }[n]
 
 
-def build_week(activity_level: str, access: str, prefs: list[str]) -> list[dict]:
+def strength_exercises(access: str, focus: str, goal: str = "lose_fat", areas: list[str] = ()) -> list[dict]:
+    scheme = REP_SCHEME.get(goal)
+    ex = [{"name": n, "sets": scheme[0] if scheme and i < 3 else s, "reps": scheme[1] if scheme and i < 3 else r}
+          for i, (n, s, r) in enumerate(STRENGTH[access][focus])]
+    extra = [a for a in areas if a in AREAS_FOR[focus]][:2]
+    return ex + [dict(zip(("name", "sets", "reps"), ACCESSORY[access][a])) for a in extra]
+
+
+def build_week(activity_level: str, access: str, prefs: list[str], goal: str = "lose_fat", areas: list[str] = ()) -> list[dict]:
     n = TRAINING_DAYS.get(activity_level, 4)
     kinds = _split_templates(n)
     focuses = ["Upper Body", "Lower Body", "Full Body"]
@@ -71,8 +97,9 @@ def build_week(activity_level: str, access: str, prefs: list[str]) -> list[dict]
         if kind == "strength":
             focus = focuses[s % 3] if lift_heavy else "Full Body"
             s += 1
-            week.append({"day": day, "type": "strength", "focus": f"{focus} Strength", "duration_min": 45 if lift_heavy else 35,
-                         "intensity": "moderate", "exercises": [dict(zip(("name", "sets", "reps"), e)) for e in STRENGTH[access][focus]]})
+            week.append({"day": day, "type": "strength", "focus": f"{focus} {GOAL_LABEL.get(goal, 'Strength')}",
+                         "duration_min": (45 if lift_heavy else 35) + (5 if areas else 0), "intensity": "moderate",
+                         "exercises": strength_exercises(access, focus, goal, areas)})
         elif kind == "cardio":
             week.append({"day": day, "type": "cardio", "focus": f"Zone 2 {cardio}", "duration_min": 35, "intensity": "moderate", "exercises": []})
         elif kind == "sport":
@@ -127,7 +154,8 @@ def compute_plan(p: dict) -> dict:
         "protein_g": protein, "carbs_g": carbs, "fat_g": fat,
         "weekly_loss_lb": round(actual_pace, 2), "requested_weekly_loss_lb": round(wanted_pace, 2),
         "weeks_to_goal": weeks_to_goal, "to_lose_lb": round(to_lose, 1),
-        "water_oz": round(p["weight_lb"] * 0.5), "steps_goal": 8000 if p["activity_level"] in ("sedentary", "light") else 10000,
+        "water_oz": round(p["weight_lb"] * 0.5), "steps_goal": p.get("steps_goal") or (8000 if p["activity_level"] in ("sedentary", "light") else 10000),
         "notes": clamped, "meal_ideas": MEAL_IDEAS.get(diet, MEAL_IDEAS["none"]),
-        "week": build_week(p["activity_level"], p["access"], p.get("activities", [])),
+        "week": build_week(p["activity_level"], p["access"], p.get("activities", []), p.get("muscle_goal", "lose_fat"),
+                           p.get("focus_areas", [])),
     }

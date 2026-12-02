@@ -255,3 +255,40 @@ def test_find_events_web_resumes_pause_turn_and_validates():
     assert [e["title"] for e in got] == ["Tuesday Run Club"] and got[0]["indoor"] == 0
     assert len(calls) == 2 and calls[1]["messages"][-1]["role"] == "assistant"  # resumed without an extra user turn
     assert calls[0]["model"] == "claude-opus-5-5"
+
+
+def test_muscle_goal_changes_reps_and_focus_areas_add_exercises():
+    from app.plan import strength_exercises
+    base = strength_exercises("gym", "Upper Body")
+    strong = strength_exercises("gym", "Upper Body", "strength", ["arms", "legs", "core"])
+    assert base[0]["reps"] == "6-8" and strong[0] == {"name": "Barbell Bench Press", "sets": 5, "reps": "4-6"}
+    names = [e["name"] for e in strong]
+    assert "EZ-Bar Curl" in names and "Hanging Knee Raise" in names and "Leg Curl" not in names  # legs aren't trained on upper day
+    plan = compute_plan({**SURVEY, "muscle_goal": "build_muscle", "focus_areas": ["glutes"], "steps_goal": 12000})
+    assert plan["steps_goal"] == 12000
+    lower = next(d for d in plan["week"] if "Lower Body" in d["focus"])
+    assert lower["focus"] == "Lower Body Muscle" and lower["exercises"][-1]["name"] == "Hip Thrust"
+
+
+def test_gear_follows_weather_and_activity():
+    from app.schedule import gear
+    cold = {"feels": 15, "precip_prob": 60, "wind": 20}
+    g = gear("Outdoor Run", "cardio", "outdoor", 6 * 60, cold)
+    assert {"Thermal base layer", "Insulated gloves", "Waterproof rain shell", "Running shoes", "Reflective vest or a light (low light)"} <= set(g)
+    hot = gear("Pickleball", "sport", "outdoor", 12 * 60, {"feels": 88, "precip_prob": 0, "wind": 3})
+    assert "Sunscreen and a hat" in hot and "Pickleball paddle and balls" in hot and "Thermal base layer" not in hot
+    inside = gear("Upper Body Lift", "strength", "indoor", 12 * 60, cold)
+    assert "Mat" in inside and "Thermal base layer" not in inside
+
+
+def test_walk_breaks_land_inside_work_hours():
+    s = {"day": "Mon", "type": "strength", "focus": "Upper Body Strength", "duration_min": 45, "intensity": "moderate",
+         "exercises": [{"name": "Plan Press", "sets": 5, "reps": "4-6"}]}
+    windows = find_open_windows([(9 * 60, 17 * 60)], 6 * 60, 22 * 60)
+    day = build_day(s, windows, [], "gym", [], False, [], {}, {"count": 3, "minutes": 15, "work": (9 * 60, 17 * 60)})
+    moves = [r for r in day["recommendations"] if r["kind"] == "movement"]
+    assert [m["start"] for m in moves] == ["11:00", "13:00", "15:00"] and all(m["duration_min"] == 15 for m in moves)
+    main = next(r for r in day["recommendations"] if r["slot"] == "main")
+    assert main["exercises"][0]["name"] == "Plan Press" and main["gear"]  # plan exercises used, gear listed
+    none = build_day(s, windows, [], "gym", [], False, [], {}, {"count": 0, "minutes": 10, "work": None})
+    assert not [r for r in none["recommendations"] if r["kind"] == "movement"]
